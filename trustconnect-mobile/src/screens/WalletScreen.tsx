@@ -12,6 +12,7 @@ import {
   TextInput,
   Modal,
   RefreshControl,
+  Linking,
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -32,7 +33,7 @@ const GOLD = '#FFC107';
 
 export default function WalletScreen() {
   const { user } = useAuth();
-  const currentUserId = user?.userId || user?.id;
+  const currentUserId = user?.id;
 
   const [wallet, setWallet] = useState<WalletInfo | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -167,28 +168,16 @@ export default function WalletScreen() {
     try {
       const email = user?.email || 'user@trustconnect.com';
       const result = await fundWallet(currentUserId, amount, email);
-      
-      if (result.devMode) {
-        // Dev mode - wallet funded directly
-        Alert.alert('Wallet Funded', `₦${amount.toLocaleString()} added to your wallet.\nNew Balance: ₦${result.newBalance?.toLocaleString()}`);
-        setShowTopUp(false);
-        setTopUpAmount('');
+      setShowTopUp(false);
+      setTopUpAmount('');
+      await Linking.openURL(result.paymentUrl);
+      // The backend credits the wallet after Paystack verification.
+      setTimeout(async () => {
         await loadWallet();
         await loadTransactions(1, filter);
-      } else if (result.paymentUrl) {
-        // Redirect to Flutterwave payment page
-        setShowTopUp(false);
-        setTopUpAmount('');
-        const { Linking } = require('react-native');
-        await Linking.openURL(result.paymentUrl);
-        // Wallet will be credited after Flutterwave callback
-        setTimeout(async () => {
-          await loadWallet();
-          await loadTransactions(1, filter);
-        }, 5000);
-      }
+      }, 5000);
     } catch (err: any) {
-      Alert.alert('Error', err?.response?.data?.error || 'Top-up failed. Please try again.');
+      Alert.alert('Error', err?.response?.data?.message || 'Top-up failed. Please try again.');
     } finally {
       setTopUpLoading(false);
     }
@@ -196,9 +185,16 @@ export default function WalletScreen() {
 
   useEffect(() => {
     if (!currentUserId) return;
-    setLoading(true);
-    Promise.all([loadWallet(), loadTransactions(1)]).finally(() => setLoading(false));
-  }, [loadWallet, loadTransactions]);
+    let isActive = true;
+    // The wallet requests update state asynchronously after their responses arrive.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    Promise.all([loadWallet(), loadTransactions(1)]).finally(() => {
+      if (isActive) setLoading(false);
+    });
+    return () => {
+      isActive = false;
+    };
+  }, [currentUserId, loadWallet, loadTransactions]);
 
   const getIcon = (type: string): string => {
     switch (type) {
@@ -230,15 +226,6 @@ export default function WalletScreen() {
     </View>
   );
 
-  if (loading && !wallet) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color={NAVY} />
-        <Text style={styles.loadingText}>Loading wallet...</Text>
-      </View>
-    );
-  }
-
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" />
@@ -255,8 +242,9 @@ export default function WalletScreen() {
           </TouchableOpacity>
         </View>
 
-        {wallet && (
-          <View style={styles.balanceSection}>
+        <View style={styles.balanceSection}>
+          {wallet ? (
+            <>
             <Text style={styles.balanceLabel}>Available Balance</Text>
             <Text style={styles.balanceAmount}>₦{wallet.balance.toLocaleString()}</Text>
 
@@ -277,26 +265,45 @@ export default function WalletScreen() {
                 <Text style={styles.balanceCardValue}>₦{wallet.totalWithdrawals.toLocaleString()}</Text>
               </View>
             </View>
-
-            <View style={styles.actionBtns}>
-              <TouchableOpacity
-                style={styles.topUpBtn}
-                onPress={() => setShowTopUp(true)}
-              >
-                <Ionicons name="add-circle" size={18} color="#fff" />
-                <Text style={styles.topUpBtnText}>Top Up</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.withdrawBtn}
-                onPress={() => setShowWithdraw(true)}
-              >
-                <Ionicons name="arrow-down-circle" size={18} color={NAVY} />
-                <Text style={styles.withdrawBtnText}>Withdraw</Text>
-              </TouchableOpacity>
+            </>
+          ) : (
+            <View style={styles.balanceUnavailable}>
+              {loading && currentUserId ? (
+                <ActivityIndicator size="small" color={GOLD} />
+              ) : (
+                <>
+                  <Text style={styles.balanceLabel}>
+                    {currentUserId ? 'Balance unavailable' : 'Sign in to view your wallet'}
+                  </Text>
+                  {currentUserId && (
+                    <TouchableOpacity onPress={onRefresh} style={styles.retryBalanceBtn}>
+                      <Text style={styles.retryBalanceText}>Retry</Text>
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
             </View>
+          )}
+
+          <View style={styles.actionBtns}>
+            <TouchableOpacity
+              style={styles.topUpBtn}
+              onPress={() => setShowTopUp(true)}
+            >
+              <Ionicons name="add-circle" size={18} color="#fff" />
+              <Text style={styles.topUpBtnText}>Add Money</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.withdrawBtn, !wallet && styles.disabledActionBtn]}
+              onPress={() => setShowWithdraw(true)}
+              disabled={!wallet}
+            >
+              <Ionicons name="arrow-down-circle" size={18} color={NAVY} />
+              <Text style={styles.withdrawBtnText}>Withdraw</Text>
+            </TouchableOpacity>
           </View>
-        )}
+        </View>
       </LinearGradient>
 
       {/* Filter Chips */}
@@ -386,7 +393,7 @@ export default function WalletScreen() {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.modalLabel}>Add funds to your wallet via Flutterwave</Text>
+            <Text style={styles.modalLabel}>Add funds to your wallet via Paystack</Text>
 
             {/* Quick Amount Chips */}
             <View style={styles.quickAmounts}>
@@ -413,7 +420,7 @@ export default function WalletScreen() {
             />
 
             <Text style={styles.modalNote}>
-              You'll be redirected to Flutterwave to complete payment securely.
+              You&apos;ll be redirected to Paystack to complete payment securely.
             </Text>
 
             <TouchableOpacity
@@ -489,9 +496,6 @@ export default function WalletScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F5F7FA' },
-  loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F5F7FA' },
-  loadingText: { marginTop: 12, color: '#78909C', fontSize: 16 },
-
   header: {
     paddingTop: Platform.OS === 'ios' ? 56 : 42,
     paddingHorizontal: 16, paddingBottom: 20,
@@ -501,6 +505,7 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 18, fontWeight: '700', color: '#fff' },
 
   balanceSection: { alignItems: 'center', gap: 8 },
+  balanceUnavailable: { alignItems: 'center', justifyContent: 'center', minHeight: 48, gap: 8 },
   balanceLabel: { fontSize: 13, color: 'rgba(255,255,255,0.7)' },
   balanceAmount: { fontSize: 36, fontWeight: '800', color: GOLD },
 
@@ -529,6 +534,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   withdrawBtnText: { fontSize: 15, fontWeight: '700', color: NAVY },
+  disabledActionBtn: { opacity: 0.5 },
+  retryBalanceBtn: { paddingHorizontal: 16, paddingVertical: 6 },
+  retryBalanceText: { color: GOLD, fontSize: 13, fontWeight: '700' },
 
   // Filters
   filterRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 12 },

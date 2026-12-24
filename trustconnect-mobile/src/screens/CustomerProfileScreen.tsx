@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -16,12 +16,14 @@ import {
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { colors, spacing, typography } from '../config/theme';
+import AnimatedWalletBalance from '../components/AnimatedWalletBalance';
 import { 
   getCustomerProfile, 
   getFavoriteArtisans,
+  getWalletBalance,
   uploadProfilePicture,
   CustomerProfile 
 } from '../services/customerService';
@@ -78,18 +80,20 @@ export default function CustomerProfileScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [biometricEnabled, setBiometricEnabled] = useState(true);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const initialLoad = useRef(true);
+  const profileLoadId = useRef(0);
 
-  useEffect(() => {
-    loadProfileData();
-  }, []);
+  const loadProfileData = useCallback(async (showLoading = true) => {
+    const loadId = ++profileLoadId.current;
+    const isCurrentLoad = () => loadId === profileLoadId.current;
 
-  const loadProfileData = async () => {
     try {
-      setLoading(true);
+      if (showLoading) setLoading(true);
       
       // Get the logged-in user's ID from stored data
       const storedUser = await getStoredUser();
       if (!storedUser || !storedUser.id) {
+        if (!isCurrentLoad()) return;
         console.error('No user data found in storage');
         Alert.alert('Error', 'Please login again');
         router.replace('/');
@@ -99,26 +103,40 @@ export default function CustomerProfileScreen() {
       const customerId = storedUser.id;
       console.log('📱 Loading profile for customer ID:', customerId);
       
-      const [profileData, favorites] = await Promise.all([
+      const [profileData, favorites, walletBalance] = await Promise.all([
         getCustomerProfile(customerId),
         getFavoriteArtisans(customerId),
+        getWalletBalance(customerId),
       ]);
       
+      if (!isCurrentLoad()) return;
       console.log('✅ Profile data loaded:', profileData.fullName);
-      setProfile(profileData);
+      setProfile({ ...profileData, walletBalance });
       setFavoriteCount(favorites.length);
     } catch (error: any) {
+      if (!isCurrentLoad()) return;
       console.error('❌ Error loading profile:', error);
       Alert.alert('Error', error.message || 'Failed to load profile data. Please try again.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (isCurrentLoad()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  };
+  }, []);
+
+  useFocusEffect(useCallback(() => {
+    const showLoading = initialLoad.current;
+    initialLoad.current = false;
+    void loadProfileData(showLoading);
+    return () => {
+      profileLoadId.current += 1;
+    };
+  }, [loadProfileData]));
 
   const onRefresh = () => {
     setRefreshing(true);
-    loadProfileData();
+    void loadProfileData(false);
   };
 
   const formatJoinDate = (dateString: string) => {
@@ -326,7 +344,7 @@ export default function CustomerProfileScreen() {
       <View style={[styles.container, styles.loadingContainer]}>
         <StatusBar barStyle="light-content" backgroundColor="#1a237e" />
         <Text style={styles.errorText}>Failed to load profile</Text>
-        <Pressable style={styles.retryButton} onPress={loadProfileData}>
+        <Pressable style={styles.retryButton} onPress={() => void loadProfileData()}>
           <Text style={styles.retryButtonText}>Retry</Text>
         </Pressable>
       </View>
@@ -404,7 +422,7 @@ export default function CustomerProfileScreen() {
                 <View style={styles.walletHeader}>
                   <View>
                     <Text style={styles.walletLabel}>Wallet Balance</Text>
-                    <Text style={styles.walletBalance}>₦{profile.walletBalance.toLocaleString()}</Text>
+                    <AnimatedWalletBalance amount={profile.walletBalance} style={styles.walletBalance} />
                   </View>
                   <MaterialCommunityIcons name="wallet" size={32} color="rgba(255,255,255,0.5)" />
                 </View>

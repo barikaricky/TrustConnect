@@ -2,18 +2,18 @@ import { Request, Response } from 'express';
 
 /**
  * Payment Controller
- * Handles bank account verification using Flutterwave Resolve API.
+ * Handles bank account verification using Paystack's bank resolve API.
  * Returns the REAL account holder name so the mobile app can
  * compare it against the NIN-verified name.
  *
  * Strategy:
- *  1. Try Flutterwave bank-resolve → returns real account name
+ *  1. Try Paystack bank-resolve → returns real account name
  *  2. If API fails → let front-end handle with manual fallback
  */
 
-const FLW_SECRET = process.env.FLUTTERWAVE_SECRET_KEY || '';
+const PAYSTACK_SECRET = process.env.PAYSTACK_SECRET_KEY || '';
 
-/* ── Nigerian bank → Flutterwave code mapping ───────────────── */
+/* ── Nigerian bank → Paystack code mapping ───────────────── */
 const BANK_CODE_MAP: Record<string, string> = {
   'access bank': '044',
   'citibank': '023',
@@ -130,28 +130,24 @@ export class PaymentController {
 
       const bankCode = getBankCode(bankName);
 
-      /* ── 1. Try Flutterwave bank resolve ──────────────── */
-      if (FLW_SECRET && bankCode) {
+      /* ── 1. Try Paystack bank resolve ─────────────────── */
+      if (PAYSTACK_SECRET && bankCode) {
         try {
-          const flwRes = await fetch(
-            `https://api.flutterwave.com/v3/accounts/resolve`,
+          const paystackRes = await fetch(
+            `https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(cleanAccount)}&bank_code=${encodeURIComponent(bankCode)}`,
             {
-              method: 'POST',
+              method: 'GET',
               headers: {
-                Authorization: `Bearer ${FLW_SECRET}`,
+                Authorization: `Bearer ${PAYSTACK_SECRET}`,
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify({
-                account_number: cleanAccount,
-                account_bank: bankCode,
-              }),
             }
           );
 
-          if (flwRes.ok) {
-            const flwData: any = await flwRes.json();
-            if (flwData.status === 'success' && flwData.data?.account_name) {
-              const accountName = flwData.data.account_name.toUpperCase();
+          if (paystackRes.ok) {
+            const paystackData: any = await paystackRes.json();
+            if (paystackData.status === true && paystackData.data?.account_name) {
+              const accountName = paystackData.data.account_name.toUpperCase();
               const nameMatchResult = ninName ? namesMatch(ninName, accountName) : true;
 
               console.log(`🏦 [LIVE] Resolved ${cleanAccount} @ ${bankName} → ${accountName} | NIN match: ${nameMatchResult}`);
@@ -161,7 +157,7 @@ export class PaymentController {
                 accountName,
                 bankName: bankName.trim(),
                 accountNumber: cleanAccount,
-                verificationSource: 'flutterwave',
+                verificationSource: 'paystack',
                 nameMatch: nameMatchResult,
                 message: nameMatchResult
                   ? 'Bank account verified — name matches your ID'
@@ -170,9 +166,9 @@ export class PaymentController {
             }
           }
 
-          console.warn(`⚠️ Flutterwave returned ${flwRes.status} for ${bankName}/${cleanAccount}`);
-        } catch (flwErr) {
-          console.error('Flutterwave resolve error:', flwErr);
+          console.warn(`⚠️ Paystack returned ${paystackRes.status} for ${bankName}/${cleanAccount}`);
+        } catch (paystackError) {
+          console.error('Paystack resolve error:', paystackError);
         }
       }
 

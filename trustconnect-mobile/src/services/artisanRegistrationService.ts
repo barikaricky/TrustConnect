@@ -191,7 +191,7 @@ export const ArtisanRegistrationService = {
   },
 
   /**
-   * Verify bank account - calls Flutterwave bank resolve via backend
+   * Verify bank account - calls Paystack bank resolve via backend
    * Passes ninName so backend can compare NIN name vs bank account name
    */
   async verifyBankAccount(

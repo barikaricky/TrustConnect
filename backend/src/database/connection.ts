@@ -22,6 +22,7 @@ export interface User {
   avatar?: string; // Profile picture URL
   location?: string; // User location/address
   walletBalance?: number; // Wallet balance in Naira
+  walletFundingTransactionIds?: number[];
   escrowAmount?: number; // Amount in escrow
   pushToken?: string; // Expo push notification token
   pushPlatform?: string;
@@ -322,6 +323,7 @@ export interface Transaction {
   toUserId?: number;
   paymentRef?: string;       // Internal reference
   paystackRef?: string;      // Paystack transaction reference
+  paystackTransactionId?: number;
   paystackAccessCode?: string;
   status: 'pending' | 'completed' | 'failed' | 'held_in_escrow' | 'released' | 'refunded';
   idempotencyKey?: string;   // Prevent double charges

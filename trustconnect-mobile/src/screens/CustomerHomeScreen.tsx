@@ -19,10 +19,11 @@ import {
 import Animated, { FadeInDown, FadeInRight, FadeInUp, ZoomIn, BounceIn, SlideInRight } from 'react-native-reanimated';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import * as Location from 'expo-location';
 import * as Haptics from 'expo-haptics';
 import { spacing } from '../config/theme';
+import AnimatedWalletBalance from '../components/AnimatedWalletBalance';
 import { getTopRatedArtisans, getActiveJobs, getWalletBalance, getCustomerProfile, Artisan, ActiveJob } from '../services/customerService';
 import { getStoredUser } from '../services/loginService';
 import { getCustomerBookings, releaseFund, BookingResponse, getBookingQuote, acceptBookingQuote, rejectBookingQuote, negotiateBookingQuote, QuoteResponse } from '../services/bookingService';
@@ -103,10 +104,20 @@ export default function CustomerHomeScreen() {
   const [bookingQuotes, setBookingQuotes] = useState<Record<number, QuoteResponse>>({});
   const [respondingQuoteId, setRespondingQuoteId] = useState<number | null>(null);
 
-  useEffect(() => {
-    initializeUser();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useFocusEffect(useCallback(() => {
+    if (!customerId) return;
+
+    let isActive = true;
+    getWalletBalance(customerId)
+      .then(balance => {
+        if (isActive) setWalletBalance(balance);
+      })
+      .catch(error => console.error('Error refreshing wallet balance:', error));
+
+    return () => {
+      isActive = false;
+    };
+  }, [customerId]));
 
   const initializeUser = async () => {
     try {
@@ -210,6 +221,13 @@ export default function CustomerHomeScreen() {
       setRefreshing(false);
     }
   };
+
+  useEffect(() => {
+    // Initialization performs async work before it updates screen state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    initializeUser();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const onRefresh = () => {
     if (customerId) {
@@ -823,7 +841,7 @@ export default function CustomerHomeScreen() {
               <View style={styles.walletHeader}>
                 <View>
                   <Text style={styles.walletLabel}>Available Balance</Text>
-                  <Text style={styles.walletBalance}>₦{walletBalance.toLocaleString()}.00</Text>
+                  <AnimatedWalletBalance amount={walletBalance} style={styles.walletBalance} />
                 </View>
                 <View style={styles.walletIconBg}>
                   <MaterialCommunityIcons name="wallet-outline" size={28} color={GOLD} />

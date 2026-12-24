@@ -81,7 +81,7 @@ export default function Step4BankDetails({ onComplete, onBack, initialData, full
       
       if (result.success) {
         if (result.manualEntry || !result.accountName) {
-          // Flutterwave API unavailable → let user enter account name manually
+          // Bank account lookup unavailable → let user enter account name manually
           setManualBankEntry(true);
           setAccountVerified(false);
           setAccountName('');

@@ -108,8 +108,6 @@ export interface PaymentInit {
   authorization_url: string;
   access_code: string;
   reference: string;
-  payment_link?: string;
-  tx_ref?: string;
 }
 
 /** @deprecated Use PaymentInit */
@@ -170,7 +168,7 @@ export const fundEscrow = async (
   quoteId: number,
   customerId: number,
   idempotencyKey?: string
-): Promise<{ transaction: { id: number; paymentRef: string; amount: number }; paystack: PaymentInit; flutterwave?: { payment_link: string; tx_ref: string } }> => {
+): Promise<{ transaction: { id: number; paymentRef: string; amount: number }; paystack: PaymentInit }> => {
   const headers = await getAuthHeaders();
   const response = await axios.post(`${API_BASE_URL}/escrow/fund`, {
     quoteId,
@@ -252,11 +250,9 @@ export const fundWallet = async (
   amount: number,
   email: string
 ): Promise<{
-  paymentUrl?: string;
+  paymentUrl: string;
   txRef: string;
   transactionId: number;
-  devMode?: boolean;
-  newBalance?: number;
 }> => {
   const headers = await getAuthHeaders();
   const response = await axios.post(`${API_BASE_URL}/wallet/fund`, {
@@ -266,23 +262,13 @@ export const fundWallet = async (
 };
 
 export const verifyWalletFunding = async (
-  txRef: string,
-  transactionId: string
-): Promise<{ transaction: any; newBalance: number }> => {
+  reference: string
+): Promise<{ amount: number; newBalance: number }> => {
   const headers = await getAuthHeaders();
   const response = await axios.post(`${API_BASE_URL}/wallet/verify-funding`, {
-    tx_ref: txRef,
-    transaction_id: transactionId,
-    status: 'successful',
+    reference,
   }, { headers, timeout: 15000 });
   return response.data;
-};
-
-// ─── Dev Mode Helper ────────────────────────────────────────
-
-export const devSimulatePayment = async (paymentRef: string): Promise<Transaction> => {
-  const response = await axios.get(`${API_BASE_URL}/escrow/dev-pay?ref=${paymentRef}`, { timeout: 10000 });
-  return response.data.transaction;
 };
 
 // ─── Escrow Revision & Milestone API ────────────────────────
@@ -323,6 +309,6 @@ export const getQuotePdfUrl = (quoteId: number, securityHash?: string): string =
 export default {
   createQuote, getQuote, getConversationQuote, acceptQuote, rejectQuote,
   fundEscrow, verifyPayment, markJobDone, confirmAndRelease, getEscrowStatus,
-  getWalletBalance, getTransactionHistory, requestWithdrawal, fundWallet, verifyWalletFunding, devSimulatePayment,
+  getWalletBalance, getTransactionHistory, requestWithdrawal, fundWallet, verifyWalletFunding,
   requestRevision, releaseMilestone, getQuotePdfUrl,
 };

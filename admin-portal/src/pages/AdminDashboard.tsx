@@ -37,7 +37,7 @@ interface ActivityItem {
 }
 
 interface SystemHealth {
-  flutterwave: 'operational' | 'degraded' | 'down';
+  paystack: 'operational' | 'degraded' | 'down';
   verifyMe: 'operational' | 'degraded' | 'down';
   mongodb: 'operational' | 'degraded' | 'down';
   lastLogin: string;
@@ -62,7 +62,7 @@ const AdminDashboard: React.FC = () => {
   const [verifications, setVerifications] = useState<VerificationItem[]>([]);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [systemHealth, setSystemHealth] = useState<SystemHealth>({
-    flutterwave: 'operational',
+    paystack: 'operational',
     verifyMe: 'operational',
     mongodb: 'operational',
     lastLogin: '',
@@ -270,7 +270,7 @@ const AdminDashboard: React.FC = () => {
         <div className="health-group">
           <span className="health-label">API Status</span>
           <div className="health-items">
-            {(['flutterwave', 'verifyMe', 'mongodb'] as const).map((svc) => (
+            {(['paystack', 'verifyMe', 'mongodb'] as const).map((svc) => (
               <div key={svc} className={`health-pill ${systemHealth[svc]}`}>
                 <span className="health-dot" />
                 <span>{svc === 'verifyMe' ? 'VerifyMe' : svc.charAt(0).toUpperCase() + svc.slice(1)}</span>

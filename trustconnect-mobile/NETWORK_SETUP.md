@@ -51,6 +51,13 @@ EXPO_PUBLIC_API_URL=http://192.168.1.100:3000/api
 - Your phone and computer must be on the **same WiFi network**
 - Disable any firewalls blocking port 3000
 
+### 4. Web Browser
+When the app is opened from `http://localhost`, it connects to the backend at
+`http://localhost:3000/api`, even if `tunnel-url.json` contains an old LAN IP.
+Make sure the backend is running. Expo's tunnel only exposes the app bundle; it
+does not tunnel backend requests. For a physical device, use the computer's
+current LAN IP and keep both devices on the same WiFi network.
+
 ## Verifying Setup
 
 ### 1. Start Backend Server

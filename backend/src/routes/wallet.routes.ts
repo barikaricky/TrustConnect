@@ -19,7 +19,7 @@ router.get('/transactions/:userId', authMiddleware, getTransactionHistory);
 // Request withdrawal
 router.post('/withdraw', authMiddleware, requestWithdrawal);
 
-// Fund wallet (initialize Flutterwave payment)
+// Fund wallet (initialize Paystack checkout)
 router.post('/fund', authMiddleware, fundWallet);
 
 // Verify wallet funding after payment

@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
-import { getNextSequence, collections } from '../database/connection';
-import axios from 'axios';
+import { getNextSequence, collections, Transaction } from '../database/connection';
 import { checkKycForWithdrawal } from '../services/escrowStateMachine';
+import { initializePaystackTransaction, verifyPaystackTransaction } from '../services/paystack.service';
 
 /**
  * Wallet Controller
@@ -192,16 +192,6 @@ export async function requestWithdrawal(req: Request, res: Response) {
       { $inc: { walletBalance: -withdrawAmount } }
     );
 
-    // In dev mode, auto-complete the withdrawal
-    const PAYSTACK_SECRET = process.env.PAYSTACK_SECRET_KEY || 'sk_test_xxxxx';
-    if (PAYSTACK_SECRET === 'sk_test_xxxxx') {
-      // DEV: Auto-complete
-      await collections.transactions().updateOne(
-        { id: txId },
-        { $set: { status: 'completed' as const, updatedAt: new Date().toISOString() } }
-      );
-    }
-
     return res.json({
       success: true,
       message: 'Withdrawal request submitted',
@@ -211,7 +201,7 @@ export async function requestWithdrawal(req: Request, res: Response) {
         bankName: bank,
         accountNumber: acctNum,
         accountName: acctName,
-        status: PAYSTACK_SECRET === 'sk_test_xxxxx' ? 'completed' : 'pending',
+        status: 'pending',
         paymentRef,
       },
     });
@@ -223,7 +213,7 @@ export async function requestWithdrawal(req: Request, res: Response) {
 
 /**
  * POST /api/wallet/fund
- * Initialize wallet top-up via Flutterwave
+ * Initialize wallet top-up via Paystack
  */
 export async function fundWallet(req: Request, res: Response) {
   try {
@@ -243,6 +233,15 @@ export async function fundWallet(req: Request, res: Response) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
+    const authenticatedUserId = Number((req as any).user?.userId);
+    if (!Number.isInteger(authenticatedUserId) || authenticatedUserId !== Number(userId)) {
+      return res.status(403).json({ success: false, message: 'Unauthorized wallet funding request' });
+    }
+
+    if (!process.env.PAYSTACK_SECRET_KEY?.trim()) {
+      return res.status(503).json({ success: false, message: 'Paystack is not configured' });
+    }
+
     const now = new Date().toISOString();
     const txRef = `TC-FUND-${userId}-${Date.now()}`;
     const txId = await getNextSequence('transactionId');
@@ -259,179 +258,152 @@ export async function fundWallet(req: Request, res: Response) {
       updatedAt: now,
     });
 
-    const FLW_SECRET = process.env.FLUTTERWAVE_SECRET_KEY || process.env.FLW_SECRET_KEY || '';
     const customerEmail = email || user.email || `user${userId}@trustconnect.ng`;
 
-    // Check if we should use real Flutterwave or dev mode
-    if (FLW_SECRET && !FLW_SECRET.includes('xxxxx')) {
-      try {
-        const flwRes = await axios.post(
-          'https://api.flutterwave.com/v3/payments',
-          {
-            tx_ref: txRef,
-            amount: fundAmount,
-            currency: 'NGN',
-            redirect_url: `trustconnect://wallet/verify?tx_ref=${txRef}`,
-            customer: {
-              email: customerEmail,
-              name: user.name || 'TrustConnect User',
-              phonenumber: user.phone || '',
-            },
-            customizations: {
-              title: 'TrustConnect Wallet Top-Up',
-              description: `Fund wallet with ₦${fundAmount.toLocaleString()}`,
-              logo: 'https://trustconnect.ng/logo.png',
-            },
-            meta: { userId: Number(userId), txId, type: 'wallet_fund' },
+    try {
+      const paystack = await initializePaystackTransaction({
+        email: customerEmail,
+        amountNaira: fundAmount,
+        reference: txRef,
+        metadata: { userId: Number(userId), txId, type: 'wallet_fund' },
+      });
+
+      await collections.transactions().updateOne(
+        { id: txId, status: 'pending' },
+        {
+          $set: {
+            paymentRef: paystack.reference,
+            paystackRef: paystack.reference,
+            paystackAccessCode: paystack.access_code,
+            'metadata.paystackAuthorizationUrl': paystack.authorization_url,
+            updatedAt: new Date().toISOString(),
           },
-          {
-            headers: {
-              Authorization: `Bearer ${FLW_SECRET}`,
-              'Content-Type': 'application/json',
-            },
-          }
-        );
-
-        if (flwRes.data.status === 'success') {
-          return res.json({
-            success: true,
-            message: 'Payment link generated',
-            paymentUrl: flwRes.data.data.link,
-            txRef,
-            txId,
-          });
-        } else {
-          throw new Error(flwRes.data.message || 'Flutterwave error');
         }
-      } catch (flwError: any) {
-        console.error('Flutterwave fund error:', flwError?.response?.data || flwError.message);
-        // Fall through to dev mode
-      }
+      );
+
+      return res.json({
+        success: true,
+        message: 'Paystack checkout initialized',
+        paymentUrl: paystack.authorization_url,
+        txRef: paystack.reference,
+        transactionId: txId,
+      });
+    } catch (paystackError) {
+      await collections.transactions().updateOne(
+        { id: txId, status: 'pending' },
+        { $set: { status: 'failed', updatedAt: new Date().toISOString() } }
+      );
+      console.error('Paystack wallet funding initialization failed:', paystackError);
+      return res.status(502).json({ success: false, message: 'Could not initialize Paystack checkout' });
     }
-
-    // DEV MODE: Auto-complete the funding
-    await collections.transactions().updateOne(
-      { id: txId },
-      { $set: { status: 'completed', updatedAt: new Date().toISOString() } }
-    );
-    await collections.users().updateOne(
-      { id: Number(userId) },
-      { $inc: { walletBalance: fundAmount } }
-    );
-
-    console.log(`💰 DEV: Auto-funded wallet for user ${userId} with ₦${fundAmount}`);
-
-    return res.json({
-      success: true,
-      message: 'Wallet funded successfully (dev mode)',
-      devMode: true,
-      txRef,
-      txId,
-      newBalance: (user.walletBalance || 0) + fundAmount,
-    });
   } catch (error) {
     console.error('Fund wallet error:', error);
     return res.status(500).json({ success: false, message: 'Failed to initialize funding' });
   }
 }
 
+export async function completeWalletFunding(
+  transaction: Transaction,
+  paystackTransactionId: number
+): Promise<boolean> {
+  if (transaction.type !== 'wallet_fund' || !transaction.toUserId) {
+    return false;
+  }
+
+  if (transaction.status !== 'pending' && transaction.status !== 'completed') {
+    return false;
+  }
+
+  const user = await collections.users().findOne({ id: transaction.toUserId });
+  if (!user) {
+    return false;
+  }
+
+  const creditResult = await collections.users().updateOne(
+    { id: transaction.toUserId, walletFundingTransactionIds: { $ne: transaction.id } },
+    {
+      $inc: { walletBalance: transaction.amount },
+      $addToSet: { walletFundingTransactionIds: transaction.id },
+      $set: { updatedAt: new Date().toISOString() },
+    }
+  );
+
+  if (creditResult.matchedCount === 0) {
+    const currentUser = await collections.users().findOne({ id: transaction.toUserId });
+    if (!currentUser?.walletFundingTransactionIds?.includes(transaction.id)) {
+      return false;
+    }
+  }
+
+  const transactionResult = await collections.transactions().updateOne(
+    { id: transaction.id, type: 'wallet_fund', status: { $in: ['pending', 'completed'] } },
+    {
+      $set: {
+        status: 'completed',
+        paystackRef: transaction.paymentRef,
+        paystackTransactionId,
+        updatedAt: new Date().toISOString(),
+      },
+    }
+  );
+  if (transactionResult.matchedCount === 1) {
+    return true;
+  }
+
+  const currentTransaction = await collections.transactions().findOne({ id: transaction.id });
+  return currentTransaction?.status === 'completed';
+}
+
 /**
  * POST /api/wallet/verify-funding
- * Verify wallet funding after Flutterwave redirect
+ * Verify a wallet top-up directly with Paystack.
  */
 export async function verifyFunding(req: Request, res: Response) {
   try {
-    const { tx_ref, transaction_id, status } = req.body;
+    const reference = req.body.reference || req.body.tx_ref;
 
-    if (!tx_ref) {
+    if (typeof reference !== 'string' || !reference) {
       return res.status(400).json({ success: false, message: 'Transaction reference is required' });
     }
 
-    // Find the pending transaction
-    const txn = await collections.transactions().findOne({ paymentRef: tx_ref, type: 'wallet_fund' });
+    const txn = await collections.transactions().findOne({
+      paymentRef: reference,
+      type: 'wallet_fund',
+    });
     if (!txn) {
       return res.status(404).json({ success: false, message: 'Transaction not found' });
     }
 
-    if (txn.status === 'completed') {
-      return res.json({ success: true, message: 'Transaction already completed', transaction: txn });
+    const authenticatedUserId = Number((req as any).user?.userId);
+    if (!Number.isInteger(authenticatedUserId) || authenticatedUserId !== txn.toUserId) {
+      return res.status(403).json({ success: false, message: 'Unauthorized wallet funding request' });
     }
 
-    const FLW_SECRET = process.env.FLUTTERWAVE_SECRET_KEY || process.env.FLW_SECRET_KEY || '';
-
-    // Verify with Flutterwave
-    if (transaction_id && FLW_SECRET && !FLW_SECRET.includes('xxxxx')) {
-      try {
-        const verifyRes = await axios.get(
-          `https://api.flutterwave.com/v3/transactions/${transaction_id}/verify`,
-          { headers: { Authorization: `Bearer ${FLW_SECRET}` } }
-        );
-
-        const data = verifyRes.data.data;
-        if (
-          data.status === 'successful' &&
-          data.tx_ref === tx_ref &&
-          data.amount >= txn.amount &&
-          data.currency === 'NGN'
-        ) {
-          // Credit wallet
-          await collections.transactions().updateOne(
-            { id: txn.id },
-            {
-              $set: {
-                status: 'completed',
-                flutterwaveId: transaction_id,
-                updatedAt: new Date().toISOString(),
-              },
-            }
-          );
-          await collections.users().updateOne(
-            { id: txn.toUserId },
-            { $inc: { walletBalance: txn.amount } }
-          );
-
-          const user = await collections.users().findOne({ id: txn.toUserId });
-
-          return res.json({
-            success: true,
-            message: 'Wallet funded successfully',
-            amount: txn.amount,
-            newBalance: user?.walletBalance || txn.amount,
-          });
-        } else {
-          await collections.transactions().updateOne(
-            { id: txn.id },
-            { $set: { status: 'failed', updatedAt: new Date().toISOString() } }
-          );
-          return res.status(400).json({ success: false, message: 'Payment verification failed' });
-        }
-      } catch (verifyError: any) {
-        console.error('Flutterwave verify error:', verifyError?.response?.data || verifyError.message);
-        return res.status(500).json({ success: false, message: 'Payment verification failed' });
-      }
+    const payment = await verifyPaystackTransaction(reference);
+    if (
+      payment.reference !== reference ||
+      payment.status !== 'success' ||
+      payment.currency !== 'NGN' ||
+      payment.amount !== Math.round(txn.amount * 100)
+    ) {
+      return res.status(400).json({ success: false, message: 'Paystack payment verification failed' });
     }
 
-    // If no Flutterwave verification possible, check if status was sent
-    if (status === 'successful') {
-      await collections.transactions().updateOne(
-        { id: txn.id },
-        { $set: { status: 'completed', updatedAt: new Date().toISOString() } }
-      );
-      await collections.users().updateOne(
-        { id: txn.toUserId },
-        { $inc: { walletBalance: txn.amount } }
-      );
-
-      return res.json({
-        success: true,
-        message: 'Wallet funded successfully',
-        amount: txn.amount,
-      });
+    if (!await completeWalletFunding(txn, payment.id)) {
+      return res.status(409).json({ success: false, message: 'Wallet funding could not be completed' });
     }
 
-    return res.status(400).json({ success: false, message: 'Unable to verify payment' });
+    const updatedUser = txn.toUserId
+      ? await collections.users().findOne({ id: txn.toUserId })
+      : null;
+    return res.json({
+      success: true,
+      message: 'Wallet funded successfully',
+      amount: txn.amount,
+      newBalance: updatedUser?.walletBalance || 0,
+    });
   } catch (error) {
-    console.error('Verify funding error:', error);
-    return res.status(500).json({ success: false, message: 'Failed to verify funding' });
+    console.error('Paystack wallet funding verification failed:', error);
+    return res.status(502).json({ success: false, message: 'Failed to verify Paystack payment' });
   }
 }

@@ -1,9 +1,9 @@
 import { Request, Response } from 'express';
-import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { getNextSequence, collections, Transaction } from '../database/connection';
 import { notifyUser } from './notification.controller';
+import { initializePaystackTransaction, verifyPaystackTransaction } from '../services/paystack.service';
 import {
   transitionToJobDone,
   releaseFunds,
@@ -14,20 +14,17 @@ import { generateDisputeSummary } from '../services/aiModeratorService';
 
 /**
  * Escrow Controller
- * Module 4: Escrow Payment System — Flutterwave Edition
- * - Fund escrow (Flutterwave Standard / payment link)
+ * Module 4: Escrow Payment System — Paystack
+ * - Fund escrow through Paystack checkout
  * - Verify payment / Webhook
  * - Release funds on job completion
  * - Commission calculation (10%)
  */
 
-const FLW_SECRET = process.env.FLUTTERWAVE_SECRET_KEY || '';
-const FLW_HASH   = process.env.FLW_SECRET_HASH || 'trustconnect_hash';
-const PLATFORM_COMMISSION_PERCENT = 0.10; // 10%
 
 /* ─────────────────────────────────────────────────────────────
  * POST /api/escrow/fund
- * Initialize escrow funding via Flutterwave Standard payment
+ * Initialize escrow funding via Paystack
  * Idempotency: Uses idempotencyKey to prevent double charges
  * ───────────────────────────────────────────────────────────── */
 export async function fundEscrow(req: Request, res: Response) {
@@ -42,10 +39,24 @@ export async function fundEscrow(req: Request, res: Response) {
     if (idempotencyKey) {
       const existing = await collections.transactions().findOne({ idempotencyKey });
       if (existing) {
+        const authorizationUrl = existing.metadata?.paystackAuthorizationUrl;
+        if (existing.status !== 'pending' || typeof authorizationUrl !== 'string') {
+          return res.status(409).json({
+            success: false,
+            message: existing.status === 'pending'
+              ? 'The previous checkout could not be resumed. Start a new payment request.'
+              : 'This payment request has already been processed. Start a new payment request if needed.',
+          });
+        }
         return res.json({
           success: true,
           message: 'Payment already initiated',
           transaction: existing,
+          paystack: {
+            authorization_url: authorizationUrl,
+            access_code: existing.paystackAccessCode || '',
+            reference: existing.paymentRef || '',
+          },
           duplicate: true,
         });
       }
@@ -107,172 +118,60 @@ export async function fundEscrow(req: Request, res: Response) {
 
     await collections.transactions().insertOne(transaction);
 
-    /* ── Try Flutterwave Standard payment ──────────────── */
-    let flwData: any = null;
-
-    if (FLW_SECRET && FLW_SECRET !== 'FLWSECK-xxxxxx') {
-      try {
-        const response = await fetch('https://api.flutterwave.com/v3/payments', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${FLW_SECRET}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            tx_ref: paymentRef,
-            amount: quote.grandTotal,
-            currency: 'NGN',
-            redirect_url: `trustconnect://escrow/verify?ref=${paymentRef}`,
-            customer: {
-              email: customer.email || `${customer.phone}@trustconnect.ng`,
-              phonenumber: customer.phone,
-              name: customer.name || 'Customer',
-            },
-            customizations: {
-              title: 'TrustConnect Escrow',
-              description: `Escrow for Quote #${quote.id}`,
-              logo: 'https://trustconnect.ng/logo.png',
-            },
-            meta: {
-              quoteId: quote.id,
-              customerId: quote.customerId,
-              artisanUserId: quote.artisanUserId,
-              transactionId: txId,
-            },
-          }),
-        });
-        flwData = await response.json();
-
-        if (flwData.status === 'success' && flwData.data?.link) {
-          await collections.transactions().updateOne(
-            { id: txId },
-            {
-              $set: {
-                flutterwaveRef: paymentRef,
-                updatedAt: new Date().toISOString(),
-              },
-            }
-          );
-        } else {
-          flwData = null; // fall through to dev mode
-        }
-      } catch (err) {
-        console.error('Flutterwave init error:', err);
-        flwData = null;
-      }
-    }
-
-    /* ── Dev / test fallback ───────────────────────────── */
-    if (!flwData) {
-      flwData = {
-        status: 'success',
-        message: 'DEV MODE: Payment simulated',
-        data: {
-          link: `http://localhost:3000/api/escrow/dev-pay?ref=${paymentRef}`,
-        },
-      };
+    if (!process.env.PAYSTACK_SECRET_KEY?.trim()) {
       await collections.transactions().updateOne(
         { id: txId },
+        { $set: { status: 'failed', updatedAt: new Date().toISOString() } }
+      );
+      return res.status(503).json({ success: false, message: 'Paystack is not configured' });
+    }
+
+    try {
+      const paystack = await initializePaystackTransaction({
+        email: customer.email || `${customer.phone}@trustconnect.ng`,
+        amountNaira: quote.grandTotal,
+        reference: paymentRef,
+        metadata: {
+          quoteId: quote.id,
+          customerId: quote.customerId,
+          artisanUserId: quote.artisanUserId,
+          transactionId: txId,
+          type: 'escrow_fund',
+        },
+      });
+
+      await collections.transactions().updateOne(
+        { id: txId, status: 'pending' },
         {
           $set: {
-            flutterwaveRef: paymentRef,
+            paymentRef: paystack.reference,
+            paystackRef: paystack.reference,
+            paystackAccessCode: paystack.access_code,
+            'metadata.paystackAuthorizationUrl': paystack.authorization_url,
             updatedAt: new Date().toISOString(),
           },
         }
       );
-    }
 
-    return res.status(201).json({
-      success: true,
-      message: 'Escrow payment initialized',
-      transaction: { id: txId, paymentRef, amount: quote.grandTotal },
-      flutterwave: {
-        payment_link: flwData.data.link,
-        tx_ref: paymentRef,
-      },
-      // Keep backward-compat shape for mobile
-      paystack: {
-        authorization_url: flwData.data.link,
-        access_code: `flw_${txId}`,
-        reference: paymentRef,
-      },
-    });
+      return res.status(201).json({
+        success: true,
+        message: 'Paystack escrow checkout initialized',
+        transaction: { id: txId, paymentRef: paystack.reference, amount: quote.grandTotal },
+        paystack,
+      });
+    } catch (paystackError) {
+      await collections.transactions().updateOne(
+        { id: txId, status: 'pending' },
+        { $set: { status: 'failed', updatedAt: new Date().toISOString() } }
+      );
+      console.error('Paystack escrow initialization failed:', paystackError);
+      return res.status(502).json({ success: false, message: 'Could not initialize Paystack checkout' });
+    }
   } catch (error) {
     console.error('Fund escrow error:', error);
     return res.status(500).json({ success: false, message: 'Failed to initialize escrow' });
   }
 }
-
-/* ─────────────────────────────────────────────────────────────
- * GET /api/escrow/dev-pay?ref=xxx
- * DEV ONLY: Simulate successful Flutterwave payment
- * ───────────────────────────────────────────────────────────── */
-export async function devSimulatePayment(req: Request, res: Response) {
-  try {
-    const { ref } = req.query;
-    if (!ref) {
-      return res.status(400).json({ success: false, message: 'Missing payment reference' });
-    }
-
-    const tx = await collections.transactions().findOne({ paymentRef: ref as string });
-    if (!tx) {
-      return res.status(404).json({ success: false, message: 'Transaction not found' });
-    }
-    if (tx.status !== 'pending') {
-      return res.json({ success: true, message: 'Already processed', transaction: tx });
-    }
-
-    await processSuccessfulPayment(tx.id, req);
-
-    const updatedTx = await collections.transactions().findOne({ id: tx.id });
-    return res.json({
-      success: true,
-      message: 'DEV: Payment simulated successfully. Escrow funded.',
-      transaction: updatedTx,
-    });
-  } catch (error) {
-    console.error('Dev simulate payment error:', error);
-    return res.status(500).json({ success: false, message: 'Simulation failed' });
-  }
-}
-
-/* ─────────────────────────────────────────────────────────────
- * POST /api/escrow/webhook
- * Flutterwave webhook handler
- * Verifies the secret hash header, then processes charge.completed
- * ───────────────────────────────────────────────────────────── */
-export async function flutterwaveWebhook(req: Request, res: Response) {
-  try {
-    // Verify Flutterwave signature
-    const secretHash = req.headers['verif-hash'] as string;
-    if (!secretHash || secretHash !== FLW_HASH) {
-      return res.status(401).json({ success: false, message: 'Invalid signature' });
-    }
-
-    const { event, data } = req.body;
-
-    if (event === 'charge.completed' && data.status === 'successful') {
-      const txRef = data.tx_ref || data.txRef;
-      const tx = await collections.transactions().findOne({ paymentRef: txRef });
-      if (tx && tx.status === 'pending') {
-        // Optionally store Flutterwave's own transaction id
-        await collections.transactions().updateOne(
-          { id: tx.id },
-          { $set: { flutterwaveId: data.id, updatedAt: new Date().toISOString() } }
-        );
-        await processSuccessfulPayment(tx.id, req);
-      }
-    }
-
-    return res.status(200).json({ received: true });
-  } catch (error) {
-    console.error('Webhook error:', error);
-    return res.status(200).json({ received: true });
-  }
-}
-
-// Keep backward-compat alias
-export const paystackWebhook = flutterwaveWebhook;
 
 /* ─────────────────────────────────────────────────────────────
  * POST /api/escrow/verify
@@ -286,58 +185,57 @@ export async function verifyPayment(req: Request, res: Response) {
       return res.status(400).json({ success: false, message: 'paymentRef is required' });
     }
 
-    const tx = await collections.transactions().findOne({ paymentRef });
+    const tx = await collections.transactions().findOne({ paymentRef, type: 'escrow_fund' });
     if (!tx) {
       return res.status(404).json({ success: false, message: 'Transaction not found' });
+    }
+    if (Number((req as any).user?.userId) !== tx.fromUserId) {
+      return res.status(403).json({ success: false, message: 'Unauthorized escrow payment verification' });
     }
 
     if (tx.status === 'held_in_escrow') {
       return res.json({ success: true, message: 'Escrow funded', transaction: tx });
     }
 
-    // Verify with Flutterwave API
-    if (FLW_SECRET && FLW_SECRET !== 'FLWSECK-xxxxxx') {
-      try {
-        // First find the Flutterwave transaction by tx_ref
-        const searchRes = await fetch(
-          `https://api.flutterwave.com/v3/transactions?tx_ref=${paymentRef}`,
-          { headers: { Authorization: `Bearer ${FLW_SECRET}` } }
-        );
-        const searchData: any = await searchRes.json();
-
-        if (searchData.status === 'success' && searchData.data?.length > 0) {
-          const flwTx = searchData.data[0];
-          if (flwTx.status === 'successful' && tx.status === 'pending') {
-            await processSuccessfulPayment(tx.id, req);
-            const updated = await collections.transactions().findOne({ id: tx.id });
-            return res.json({ success: true, message: 'Payment verified. Escrow funded.', transaction: updated });
-          }
-        }
-      } catch (err) {
-        console.error('Flutterwave verify error:', err);
-      }
+    if (tx.status !== 'pending') {
+      return res.status(400).json({ success: false, message: 'Transaction is not pending' });
     }
 
-    return res.json({ success: true, transaction: tx });
+    const payment = await verifyPaystackTransaction(paymentRef);
+    if (
+      payment.reference !== paymentRef ||
+      payment.status !== 'success' ||
+      payment.currency !== 'NGN' ||
+      payment.amount !== Math.round(tx.amount * 100)
+    ) {
+      return res.status(400).json({ success: false, message: 'Paystack payment verification failed' });
+    }
+
+    await processSuccessfulPayment(tx.id, req);
+    const updated = await collections.transactions().findOne({ id: tx.id });
+    if (updated?.status !== 'held_in_escrow') {
+      return res.status(409).json({ success: false, message: 'Escrow funding could not be completed' });
+    }
+    return res.json({ success: true, message: 'Payment verified. Escrow funded.', transaction: updated });
   } catch (error) {
-    console.error('Verify payment error:', error);
-    return res.status(500).json({ success: false, message: 'Verification failed' });
+    console.error('Paystack escrow verification failed:', error);
+    return res.status(502).json({ success: false, message: 'Paystack verification failed' });
   }
 }
 
 /**
  * Internal: Process a successful payment — fund the escrow
  */
-async function processSuccessfulPayment(transactionId: number, req: Request) {
+export async function processSuccessfulPayment(transactionId: number, req: Request) {
   const now = new Date().toISOString();
   const tx = await collections.transactions().findOne({ id: transactionId });
   if (!tx || tx.status !== 'pending') return;
 
-  // Update transaction status to held_in_escrow
-  await collections.transactions().updateOne(
-    { id: transactionId },
+  const claim = await collections.transactions().updateOne(
+    { id: transactionId, status: 'pending' },
     { $set: { status: 'held_in_escrow' as const, updatedAt: now } }
   );
+  if (claim.modifiedCount !== 1) return;
 
   // Update the quote's linked booking to 'funded'
   const quote = tx.quoteId ? await collections.quotes().findOne({ id: tx.quoteId }) : null;

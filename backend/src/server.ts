@@ -119,7 +119,14 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-session-token'],
 }));
-app.use(express.json());
+app.use(express.json({
+  verify: (req, _res, body) => {
+    const request = req as express.Request & { rawBody?: Buffer };
+    if (request.originalUrl === '/api/payment/paystack/webhook') {
+      request.rawBody = Buffer.from(body);
+    }
+  },
+}));
 app.use(express.urlencoded({ extended: true }));
 
 // Serve uploaded files – __dirname is backend/src/, so ../uploads → backend/uploads/

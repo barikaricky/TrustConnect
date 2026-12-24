@@ -254,11 +254,10 @@ export class AdminDashboardController {
    */
   static async getHealth(req: Request, res: Response) {
     try {
-      // Check Flutterwave status
-      let flutterwaveStatus: 'operational' | 'degraded' | 'down' = 'down';
-      const FLW_SECRET = process.env.FLUTTERWAVE_SECRET_KEY || process.env.FLW_SECRET_KEY;
-      if (FLW_SECRET && FLW_SECRET !== 'sk_test_xxxxx') {
-        flutterwaveStatus = 'operational';
+      // Check Paystack configuration
+      let paystackStatus: 'operational' | 'degraded' | 'down' = 'down';
+      if (process.env.PAYSTACK_SECRET_KEY?.trim()) {
+        paystackStatus = 'operational';
       }
 
       // Check VerifyMe status
@@ -289,7 +288,7 @@ export class AdminDashboardController {
       res.json({
         success: true,
         health: {
-          flutterwave: flutterwaveStatus,
+          paystack: paystackStatus,
           verifyMe: verifyMeStatus,
           mongodb: mongoStatus,
           lastLogin

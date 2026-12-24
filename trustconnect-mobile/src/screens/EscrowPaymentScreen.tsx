@@ -23,7 +23,6 @@ import {
   fundEscrow,
   verifyPayment,
   getEscrowStatus,
-  devSimulatePayment,
   markJobDone,
   confirmAndRelease,
 } from '../services/escrowService';
@@ -103,43 +102,15 @@ export default function EscrowPaymentScreen() {
       const result = await fundEscrow(quoteId, currentUserId, idemKey);
       setPaymentRef(result.transaction.paymentRef);
 
-      // Use Flutterwave payment link if available, fallback to paystack shape
-      const payUrl =
-        result.flutterwave?.payment_link ||
-        result.paystack?.authorization_url ||
-        '';
-
-      if (payUrl.includes('dev-pay') || payUrl.includes('dev-sim') || payUrl.includes('localhost')) {
-        // Dev mode: simulate payment
-        Alert.alert(
-          'DEV Mode Payment',
-          `Amount: ₦${result.transaction.amount.toLocaleString()}\n\nSimulate payment?`,
-          [
-            { text: 'Cancel', style: 'cancel', onPress: () => setProcessing(false) },
-            {
-              text: 'Pay Now',
-              onPress: async () => {
-                try {
-                  await devSimulatePayment(result.transaction.paymentRef);
-                  Alert.alert('Success', 'Payment simulated successfully!');
-                  await loadData();
-                } catch (err: any) {
-                  Alert.alert('Error', err?.response?.data?.error || 'Payment simulation failed');
-                } finally {
-                  setProcessing(false);
-                }
-              },
-            },
-          ]
-        );
-      } else {
-        // Production: open Flutterwave checkout page
-        await Linking.openURL(payUrl);
-        setStep('paying');
-        setProcessing(false);
+      const payUrl = result.paystack.authorization_url;
+      if (!payUrl) {
+        throw new Error('Paystack did not return a checkout URL');
       }
+      await Linking.openURL(payUrl);
+      setStep('paying');
+      setProcessing(false);
     } catch (err: any) {
-      Alert.alert('Error', err?.response?.data?.error || 'Failed to initiate payment');
+      Alert.alert('Error', err?.response?.data?.message || err?.message || 'Failed to initiate payment');
       setProcessing(false);
     }
   };
