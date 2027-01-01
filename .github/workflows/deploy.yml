@@ -1,0 +1,17 @@
+name: Deploy to Heroku
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: akhileshns/heroku-deploy@v3.13.15
+        with:
+          heroku_api_key: ${{HRKU-AA9_AYnLoTootoMCTrsXYSVaytZg7rRWyDgktG2VCaEQ_____wj3_gKPQ13r}}
+          heroku_app_name: "trustconnect"
+          heroku_email: "majorneo50@gmail.com"
